@@ -1,0 +1,56 @@
+{
+  "name": "e-farm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.18.0",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "next dev --port 3300",
+    "build": "prisma generate && next build",
+    "start": "next start --port 3300",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "next build && playwright test",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:seed-demo": "node --env-file-if-exists=.env scripts/seed-demo.ts",
+    "admin:create": "node --env-file-if-exists=.env scripts/create-admin.ts",
+    "audit": "pnpm audit --audit-level high",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "2.2.2",
+    "@prisma/client": "6.19.3",
+    "@vercel/blob": "2.8.2",
+    "next": "16.4.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1",
+    "sharp": "0.35.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "prisma": "6.19.3",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "prisma",
+      "sharp",
+      "@node-rs/argon2"
+    ],
+    "overrides": {
+      "@prisma/config>deepmerge-ts": "8.0.2"
+    }
+  }
+}

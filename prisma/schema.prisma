@@ -1,0 +1,432 @@
+// E-Farm data model. See docs/DEVELOPER_GUIDE.md for what each table is for.
+// Money is stored in cents (US dollars) as integers, never as floats.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Every member can buy. Selling is switched on per account by opening a shop (see ShopStatus).
+enum Role {
+  MEMBER
+  ADMIN
+}
+
+/// The account itself. A suspended account cannot sign in.
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+/// The member's shop. Products are public only while the shop is ACTIVE.
+enum ShopStatus {
+  NONE
+  /// Applied, waiting for an admin
+  PENDING
+  ACTIVE
+  SUSPENDED
+}
+
+enum Currency {
+  USD
+  /// Zimbabwe Gold (ZiG)
+  ZWG
+}
+
+enum Fulfilment {
+  DELIVERY
+  COLLECTION
+}
+
+enum ProductStatus {
+  DRAFT
+  PUBLISHED
+  /// Hidden by an admin
+  SUSPENDED
+}
+
+enum OrderStatus {
+  PENDING
+  /// Supplier proposed a delivery fee, waiting for the buyer to accept it
+  QUOTED
+  CONFIRMED
+  PACKED
+  SHIPPED
+  DELIVERED
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH_ON_DELIVERY
+  ECOCASH
+  BANK_TRANSFER
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  REFUNDED
+}
+
+enum DisputeReason {
+  NOT_RECEIVED
+  SHORT
+  DAMAGED
+  NOT_AS_DESCRIBED
+  OTHER
+}
+
+enum DisputeStatus {
+  OPEN
+  RESOLVED
+}
+
+enum DisputeOutcome {
+  REFUND_BUYER
+  RELEASE_SUPPLIER
+}
+
+enum CodePurpose {
+  RESET
+  PHONE
+}
+
+enum Channel {
+  EMAIL
+  SMS
+  WHATSAPP
+}
+
+enum OutboxStatus {
+  QUEUED
+  SENT
+  FAILED
+  /// No provider configured for this channel
+  SKIPPED
+}
+
+model User {
+  id               String     @id @default(cuid())
+  name             String     @db.VarChar(120)
+  email            String     @unique @db.VarChar(200)
+  phone            String     @db.VarChar(30)
+  passwordHash     String
+  role             Role       @default(MEMBER)
+  status           UserStatus @default(ACTIVE)
+  shopStatus       ShopStatus @default(NONE)
+  shopAppliedAt    DateTime?
+  phoneVerifiedAt  DateTime?
+  /// Order alerts by SMS or WhatsApp, and by email
+  alertsPhone      Boolean    @default(true)
+  alertsEmail      Boolean    @default(true)
+  businessName     String?    @db.VarChar(160)
+  bio              String?    @db.VarChar(1000)
+  province         String?    @db.VarChar(60)
+  district         String?    @db.VarChar(80)
+  avatarUrl        String?    @db.VarChar(500)
+  /// Shop settings shown to buyers
+  offersDelivery   Boolean    @default(true)
+  offersCollection Boolean    @default(true)
+  deliveryNote     String?    @db.VarChar(300)
+  payEcocash       String?    @db.VarChar(120)
+  payBank          String?    @db.VarChar(500)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  sessions      Session[]
+  products      Product[]
+  cart          CartItem[]
+  purchases     Order[]            @relation("buyer")
+  sales         Order[]            @relation("seller")
+  reviews       Review[]
+  sent          Message[]          @relation("from")
+  received      Message[]          @relation("to")
+  notifications Notification[]
+  auditLogs     AuditLog[]
+  disputes      Dispute[]
+  codes         VerificationCode[]
+  outbox        Outbox[]
+
+  @@index([role, status])
+  @@index([shopStatus])
+}
+
+model Session {
+  /// sha256 of the cookie token, so a database leak does not leak sessions
+  id         String   @id
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  ip         String?  @db.VarChar(64)
+  userAgent  String?  @db.VarChar(300)
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Category {
+  id          Int        @id @default(autoincrement())
+  name        String     @db.VarChar(80)
+  slug        String     @unique @db.VarChar(80)
+  description String?    @db.VarChar(300)
+  parentId    Int?
+  parent      Category?  @relation("tree", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Category[] @relation("tree")
+  sortOrder   Int        @default(0)
+  active      Boolean    @default(true)
+  products    Product[]  @relation("category")
+  subProducts Product[]  @relation("subcategory")
+}
+
+model Product {
+  id            String        @id @default(cuid())
+  sellerId      String
+  seller        User          @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  title         String        @db.VarChar(140)
+  description   String        @db.VarChar(4000)
+  categoryId    Int
+  category      Category      @relation("category", fields: [categoryId], references: [id], onDelete: Restrict)
+  subcategoryId Int?
+  subcategory   Category?     @relation("subcategory", fields: [subcategoryId], references: [id], onDelete: SetNull)
+  priceCents    Int
+  currency      Currency      @default(USD)
+  unit          String        @db.VarChar(30)
+  minQuantity   Int           @default(1)
+  stock         Int           @default(0)
+  /// Image URLs, first one is the cover
+  images        String[]
+  province      String?       @db.VarChar(60)
+  district      String?       @db.VarChar(80)
+  harvestDate   DateTime?     @db.Date
+  status        ProductStatus @default(DRAFT)
+  featured      Boolean       @default(false)
+  ratingAvg     Float         @default(0)
+  ratingCount   Int           @default(0)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+  reviews    Review[]
+  tiers      PriceTier[]
+
+  @@index([status, createdAt])
+  @@index([categoryId, status])
+  @@index([sellerId, status])
+}
+
+/// Lower unit price from a quantity upwards, e.g. 50+ kg at $0.40
+model PriceTier {
+  id          String  @id @default(cuid())
+  productId   String
+  product     Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  minQuantity Int
+  priceCents  Int
+
+  @@unique([productId, minQuantity])
+}
+
+model CartItem {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity  Int
+  createdAt DateTime @default(now())
+
+  @@id([userId, productId])
+}
+
+model Order {
+  id              String        @id @default(cuid())
+  number          String        @unique @db.VarChar(20)
+  buyerId         String
+  buyer           User          @relation("buyer", fields: [buyerId], references: [id], onDelete: Restrict)
+  sellerId        String
+  seller          User          @relation("seller", fields: [sellerId], references: [id], onDelete: Restrict)
+  status          OrderStatus   @default(PENDING)
+  /// When the status last changed, used for automatic expiry and completion
+  statusAt        DateTime      @default(now())
+  currency        Currency      @default(USD)
+  fulfilment      Fulfilment    @default(DELIVERY)
+  paymentMethod   PaymentMethod
+  paymentStatus   PaymentStatus @default(UNPAID)
+  /// EcoCash or bank reference the buyer gives after paying
+  paymentRef      String?       @db.VarChar(120)
+  paidAt          DateTime?
+  subtotalCents   Int
+  deliveryCents   Int           @default(0)
+  totalCents      Int
+  deliveryName    String        @db.VarChar(120)
+  deliveryPhone   String        @db.VarChar(30)
+  deliveryAddress String?       @db.VarChar(300)
+  deliveryCity    String?       @db.VarChar(80)
+  province        String        @db.VarChar(60)
+  notes           String?       @db.VarChar(1000)
+  courier         String?       @db.VarChar(100)
+  tracking        String?       @db.VarChar(100)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  items    OrderItem[]
+  events   OrderEvent[]
+  reviews  Review[]
+  messages Message[]
+  dispute  Dispute?
+
+  @@index([buyerId, createdAt])
+  @@index([sellerId, status])
+  @@index([status, statusAt])
+}
+
+model OrderItem {
+  id             String  @id @default(cuid())
+  orderId        String
+  order          Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  /// Snapshot at the time of the order, so later edits do not change old orders
+  title          String  @db.VarChar(140)
+  unit           String  @db.VarChar(30)
+  quantity       Int
+  unitPriceCents Int
+  totalCents     Int
+}
+
+model OrderEvent {
+  id        String      @id @default(cuid())
+  orderId   String
+  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status    OrderStatus
+  note      String?     @db.VarChar(500)
+  byUserId  String?
+  createdAt DateTime    @default(now())
+
+  @@index([orderId, createdAt])
+}
+
+model Review {
+  id        String    @id @default(cuid())
+  productId String
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orderId   String
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  rating    Int
+  comment   String?   @db.VarChar(2000)
+  reply     String?   @db.VarChar(2000)
+  repliedAt DateTime?
+  hidden    Boolean   @default(false)
+  createdAt DateTime  @default(now())
+
+  @@unique([orderId, productId])
+  @@index([productId, createdAt])
+}
+
+model Message {
+  id        String    @id @default(cuid())
+  fromId    String
+  from      User      @relation("from", fields: [fromId], references: [id], onDelete: Cascade)
+  toId      String
+  to        User      @relation("to", fields: [toId], references: [id], onDelete: Cascade)
+  orderId   String?
+  order     Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  body      String    @db.VarChar(2000)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([toId, readAt])
+  @@index([fromId, toId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String    @db.VarChar(160)
+  body      String    @db.VarChar(500)
+  href      String?   @db.VarChar(300)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String   @db.VarChar(60)
+  target    String?  @db.VarChar(200)
+  detail    Json?
+  ip        String?  @db.VarChar(64)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model RateLimit {
+  key     String   @id @db.VarChar(200)
+  count   Int
+  resetAt DateTime
+}
+
+/// A buyer reports a problem with an order. An admin decides the outcome.
+model Dispute {
+  id           String          @id @default(cuid())
+  orderId      String          @unique
+  order        Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  openedById   String
+  openedBy     User            @relation(fields: [openedById], references: [id], onDelete: Cascade)
+  reason       DisputeReason
+  details      String          @db.VarChar(2000)
+  status       DisputeStatus   @default(OPEN)
+  outcome      DisputeOutcome?
+  resolution   String?         @db.VarChar(2000)
+  resolvedById String?
+  createdAt    DateTime        @default(now())
+  resolvedAt   DateTime?
+
+  @@index([status, createdAt])
+}
+
+/// One-time codes for password reset and phone checks. Only a hash is stored.
+model VerificationCode {
+  /// Random ticket id that goes in the URL, never the user id
+  id        String      @id
+  userId    String
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose   CodePurpose
+  codeHash  String
+  attempts  Int         @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime    @default(now())
+
+  @@index([userId, purpose])
+}
+
+/// Every SMS, WhatsApp and email the app sends, so failures can be retried and checked.
+model Outbox {
+  id        String       @id @default(cuid())
+  userId    String?
+  user      User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  channel   Channel
+  to        String       @db.VarChar(200)
+  subject   String?      @db.VarChar(200)
+  body      String       @db.VarChar(2000)
+  status    OutboxStatus @default(QUEUED)
+  attempts  Int          @default(0)
+  error     String?      @db.VarChar(500)
+  createdAt DateTime     @default(now())
+  sentAt    DateTime?
+
+  @@index([status, createdAt])
+}

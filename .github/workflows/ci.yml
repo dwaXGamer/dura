@@ -1,0 +1,37 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: localonly
+        ports: ["55435:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://efarm_app:app_local@127.0.0.1:55435/efarm
+      APP_SECRET: Y2ktb25seS1zZWNyZXQtY2ktb25seS1zZWNyZXQtMzJieXRlcw==
+      SITE_URL: http://localhost:3300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - name: Create database role
+        run: |
+          PGPASSWORD=localonly psql -h 127.0.0.1 -p 55435 -U postgres -c "CREATE ROLE efarm_app LOGIN CREATEDB PASSWORD 'app_local';" -c "CREATE DATABASE efarm OWNER efarm_app;"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --audit-level high
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm exec prisma migrate deploy
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
